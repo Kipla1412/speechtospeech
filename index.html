@@ -1,43 +1,4 @@
-<!-- <!DOCTYPE html>
-<html>
-<body>
-
-<button onclick="start()">🎤 Start</button>
-
-<script>
-let ws;
-
-async function start() {
-    ws = new WebSocket("ws://localhost:8000/audio");
-
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const audioContext = new AudioContext({ sampleRate: 16000 });
-    const source = audioContext.createMediaStreamSource(stream);
-
-    const processor = audioContext.createScriptProcessor(1024, 1, 1);
-
-    source.connect(processor);
-    processor.connect(audioContext.destination);
-
-    processor.onaudioprocess = (e) => {
-        const input = e.inputBuffer.getChannelData(0);
-
-        // convert float → int16
-        const buffer = new Int16Array(input.length);
-        for (let i = 0; i < input.length; i++) {
-            buffer[i] = input[i] * 32767;
-        }
-
-        if (ws.readyState === WebSocket.OPEN) {
-            ws.send(buffer.buffer);
-        }
-    };
-}
-</script>
-
-</body>
-</html> -->
-
+<!-- 
 <!DOCTYPE html>
 <html>
 <body>
@@ -113,6 +74,353 @@ function stop() {
 
     console.log("🛑 Stopped");
 }
+</script>
+
+</body>
+</html> -->
+
+<!-- <!DOCTYPE html>
+<html>
+<body>
+
+<button onclick="start()">🎤 Start</button>
+<button onclick="stop()">🛑 Stop</button>
+
+<script>
+let ws;
+let processor;
+let audioContext;
+let stream;
+
+// 🔥 TEMP HARD-CODED TOKEN (ONLY FOR TESTING)
+const TOKEN = "eyJhbGciOiJFZERTQSIsImtpZCI6IjRFbTdEcjI3bUtsdjZJc0JJUldFSHl0dmpiRnROWWxHIn0.eyJpYXQiOjE3NzcxMTI3NjksIm5hbWUiOiJEZW1vIFVzZXIiLCJlbWFpbCI6ImRlbW91c2VyLmduckBnbWFpbC5jb20iLCJlbWFpbFZlcmlmaWVkIjpmYWxzZSwiaW1hZ2UiOm51bGwsImNyZWF0ZWRBdCI6IjIwMjYtMDQtMTlUMDc6NTc6MTYuNjQ0WiIsInVwZGF0ZWRBdCI6IjIwMjYtMDQtMTlUMDc6NTc6MTYuNjQ0WiIsInVzZXJuYW1lIjoiZGVtb3VzZXI0ODg2IiwiZGlzcGxheVVzZXJuYW1lIjpudWxsLCJ0d29GYWN0b3JFbmFibGVkIjpmYWxzZSwicm9sZSI6Imd1ZXN0IiwiYmFubmVkIjpmYWxzZSwiYmFuUmVhc29uIjpudWxsLCJiYW5FeHBpcmVzIjpudWxsLCJpZCI6InVEdEoyMk9RcDFPeHBHTERoaTF2bEJ3YTFoc0FndUxZIiwiYWN0aXZlT3JnYW5pemF0aW9uSWQiOiI1NGMyMTRkMC02YTdiLTRkZDEtODJiNi05YjcwMzY4ODI3ZjgiLCJhY3RpdmVUZWFtSWQiOm51bGwsImFwcHMiOlt7ImlkIjoiY21vNWgxamRwMDAwMDQyb2FpbHNxMzJtciIsIm5hbWUiOiJUZWxlbWVkaWNpbmUiLCJzbHVnIjoidGVsZW1lZGljaW5lIiwibWVudXMiOlt7ImlkIjoiY21vNWgxamgzMDAwMTQyb2FoYTgxa29hbSIsImxhYmVsIjoiUEFUSUVOVCIsInNsdWciOiJwYXRpZW50IiwiaWNvbiI6bnVsbCwiaHJlZiI6bnVsbCwidHlwZSI6IkdST1VQIiwicGVybWlzc2lvbktleXMiOltdLCJjaGlsZHJlbiI6W3siaWQiOiJjbW81aDFqaTIwMDAyNDJvYXdqMzNtZThvIiwibGFiZWwiOiJEYXNoYm9hcmQiLCJzbHVnIjoiZGFzaGJvYXJkIiwiaWNvbiI6ImxheW91dC1kYXNoYm9hcmQiLCJocmVmIjoiL2JlenMvdGVsZW1lZGljaW5lL3BhdGllbnQiLCJ0eXBlIjoiSVRFTSIsInBlcm1pc3Npb25LZXlzIjpbImRhc2hib2FyZDpyZWFkIl0sImNoaWxkcmVuIjpbXX0seyJpZCI6ImNtbzVoMWppbDAwMDM0Mm9hazQ4Nm80NHciLCJsYWJlbCI6IlByb2ZpbGUiLCJzbHVnIjoicHJvZmlsZSIsImljb24iOiJ1c2VyLWNvZyIsImhyZWYiOiIvYmV6cy90ZWxlbWVkaWNpbmUvcGF0aWVudC9wcm9maWxlIiwidHlwZSI6IklURU0iLCJwZXJtaXNzaW9uS2V5cyI6WyJwcm9maWxlOnJlYWQiXSwiY2hpbGRyZW4iOltdfSx7ImlkIjoiY21vNWgxamowMDAwNDQyb2FrYWQ0MHNuYyIsImxhYmVsIjoiQXBwb2ludG1lbnRzIiwic2x1ZyI6InBhdGllbnQtYXBwb2ludG1lbnQiLCJpY29uIjoiY2FsZW5kYXItY2xvY2siLCJocmVmIjoiL2JlenMvdGVsZW1lZGljaW5lL3BhdGllbnQvYXBwb2ludG1lbnRzIiwidHlwZSI6IklURU0iLCJwZXJtaXNzaW9uS2V5cyI6WyJwYXRpZW50LWFwcG9pbnRtZW50OnJlYWQiXSwiY2hpbGRyZW4iOltdfSx7ImlkIjoiY21vNWgxamplMDAwNTQyb2E5bG9uZW1nMiIsImxhYmVsIjoiQm9vayBBcHBvaW50bWVudCIsInNsdWciOiJib29rLWFwcG9pbnRtZW50IiwiaWNvbiI6ImNhbGVuZGFyLXBsdXMiLCJocmVmIjoiL2JlenMvdGVsZW1lZGljaW5lL3BhdGllbnQvYXBwb2ludG1lbnRzL2Jvb2siLCJ0eXBlIjoiSVRFTSIsInBlcm1pc3Npb25LZXlzIjpbImJvb2stYXBwb2ludG1lbnQ6cmVhZCJdLCJjaGlsZHJlbiI6W119LHsiaWQiOiJjbW81aDFqanEwMDA2NDJvYWlveDJ0MGR1IiwibGFiZWwiOiJBcHBvaW50bWVudCBJbnRha2UiLCJzbHVnIjoiYXBwb2ludG1lbnQtaW50YWtlIiwiaWNvbiI6ImNhbGVuZGFyLXBsdXMiLCJocmVmIjoiL2JlenMvdGVsZW1lZGljaW5lL3BhdGllbnQvYXBwb2ludG1lbnRzL2ludGFrZSIsInR5cGUiOiJJVEVNIiwicGVybWlzc2lvbktleXMiOlsiYXBwb2ludG1lbnQtaW50YWtlOnJlYWQiXSwiY2hpbGRyZW4iOltdfSx7ImlkIjoiY21vNWgxams2MDAwNzQyb2ExNWdkeDQycyIsImxhYmVsIjoiQUkgUHJlLUNvbnN1bHRhdGlvbiIsInNsdWciOiJhaS1wcmUtY29uc3VsdGF0aW9uIiwiaWNvbiI6ImNsaXBib2FyZC1saXN0IiwiaHJlZiI6Ii9iZXpzL3RlbGVtZWRpY2luZS9wYXRpZW50L2ludGFrZSIsInR5cGUiOiJJVEVNIiwicGVybWlzc2lvbktleXMiOlsiYWktcHJlLWNvbnN1bHRhdGlvbjpyZWFkIl0sImNoaWxkcmVuIjpbXX0seyJpZCI6ImNtbzVoMWprcTAwMDg0Mm9hYnFlODZ3aWYiLCJsYWJlbCI6IkFJIENvbnN1bHRhdGlvbiIsInNsdWciOiJhaS1jb25zdWx0YXRpb24iLCJpY29uIjoic3RldGhvc2NvcGUiLCJocmVmIjoiL2JlenMvdGVsZW1lZGljaW5lL3BhdGllbnQvY29uc3VsdGF0aW9uIiwidHlwZSI6IklURU0iLCJwZXJtaXNzaW9uS2V5cyI6WyJhaS1jb25zdWx0YXRpb246cmVhZCJdLCJjaGlsZHJlbiI6W119XX1dfV0sInBlcm1pc3Npb25zIjpbImRhc2hib2FyZDpyZWFkIiwicHJvZmlsZTpyZWFkIiwicGF0aWVudC1hcHBvaW50bWVudDpyZWFkIiwiYm9vay1hcHBvaW50bWVudDpyZWFkIiwiYXBwb2ludG1lbnQtaW50YWtlOnJlYWQiLCJhaS1wcmUtY29uc3VsdGF0aW9uOnJlYWQiLCJhaS1jb25zdWx0YXRpb246cmVhZCIsInBhdGllbnQ6Y3JlYXRlIiwicGF0aWVudDpyZWFkIiwicGF0aWVudDp1cGRhdGUiLCJwYXRpZW50OmRlbGV0ZSIsImFwcG9pbnRtZW50OmNyZWF0ZSIsImFwcG9pbnRtZW50OnJlYWQiLCJhcHBvaW50bWVudDp1cGRhdGUiLCJhcHBvaW50bWVudDpkZWxldGUiLCJlbmNvdW50ZXI6Y3JlYXRlIiwiZW5jb3VudGVyOnJlYWQiLCJlbmNvdW50ZXI6dXBkYXRlIiwiZW5jb3VudGVyOmRlbGV0ZSIsInF1ZXN0aW9ubmFpcmVfcmVzcG9uc2U6Y3JlYXRlIiwicXVlc3Rpb25uYWlyZV9yZXNwb25zZTpyZWFkIiwicXVlc3Rpb25uYWlyZV9yZXNwb25zZTp1cGRhdGUiLCJxdWVzdGlvbm5haXJlX3Jlc3BvbnNlOmRlbGV0ZSIsImNvbnN1bHRhZ2VudDpjaGF0IiwiYWdlbnQ6Y2hhdCIsInRleHR0b3NxbGFnZW50OmNoYXQiLCJwaGlhYWdlbnQ6YW5hbHl6ZSJdLCJvcmdhbml6YXRpb25zIjpbeyJpZCI6IjU0YzIxNGQwLTZhN2ItNGRkMS04MmI2LTliNzAzNjg4MjdmOCIsIm5hbWUiOiJkcmdvZGx5Iiwic2x1ZyI6ImRyZ29kbHkiLCJsb2dvIjpudWxsfV0sImFjdGl2ZU9yZ2FuaXphdGlvblJvbGVzIjpbInBhdGllbnQiXSwiYWN0aXZlUm9sZUlkIjoiNTU0MmU0ZmItYmYyZC00Y2U0LTkyZmYtYmNiY2I5OGNmZTc1IiwiYWN0aXZlUm9sZSI6InBhdGllbnQiLCJhY3RpdmVSb2xlUmVkaXJlY3RVcmwiOiIvYmV6cy90ZWxlbWVkaWNpbmUvcGF0aWVudCIsInN1YiI6InVEdEoyMk9RcDFPeHBHTERoaTF2bEJ3YTFoc0FndUxZIiwiZXhwIjoxNzc3MTEzNjY5LCJpc3MiOiJodHRwczovL2lhbS5kcmdvZGx5LmNvbSIsImF1ZCI6Imh0dHBzOi8vaWFtLmRyZ29kbHkuY29tIn0.T1Jb66AMZT5ezbvi5mkHRt9o4BHiVtBPZPcqC9QmxRxqXc67UxF_QJhn-HsRhOUjZU-YHdz2xJfNs2G2JxB3CQ"
+async function start() {
+
+    if (!TOKEN) {
+        alert("Token missing");
+        return;
+    }
+
+    ws = new WebSocket(`ws://localhost:8000/audio?token=${TOKEN}`);
+    ws.binaryType = "arraybuffer";
+
+    ws.onopen = () => {
+        console.log("✅ Connected");
+    };
+
+    ws.onmessage = async (event) => {
+
+        // TEXT MESSAGE
+        try {
+            const data = JSON.parse(event.data);
+
+            if (data.type === "final") {
+                console.log("🧾 AI:", data.text);
+            }
+
+            if (data.type === "error") {
+                console.error("❌:", data.message);
+            }
+
+        } catch {
+            // 🔊 AUDIO MESSAGE
+            const blob = new Blob([event.data], { type: "audio/wav" });
+            const url = URL.createObjectURL(blob);
+
+            const audio = new Audio(url);
+            audio.play();
+
+            console.log("🔊 Playing AI voice...");
+        }
+    };
+
+    ws.onerror = (err) => {
+        console.error("WebSocket error:", err);
+    };
+
+    ws.onclose = () => {
+        console.log("🔌 Disconnected");
+    };
+
+    // 🎤 MIC SETUP
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+    audioContext = new AudioContext({ sampleRate: 16000 });
+    const source = audioContext.createMediaStreamSource(stream);
+
+    processor = audioContext.createScriptProcessor(512, 1, 1);
+
+    source.connect(processor);
+    processor.connect(audioContext.destination);
+
+    processor.onaudioprocess = (e) => {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+
+        const input = e.inputBuffer.getChannelData(0);
+        const buffer = new Int16Array(input.length);
+
+        for (let i = 0; i < input.length; i++) {
+            buffer[i] = Math.max(-1, Math.min(1, input[i])) * 32767;
+        }
+
+        ws.send(buffer.buffer);
+    };
+}
+
+function stop() {
+
+    if (processor) {
+        processor.disconnect();
+        processor = null;
+    }
+
+    if (audioContext) {
+        audioContext.close();
+        audioContext = null;
+    }
+
+    if (stream) {
+        stream.getTracks().forEach(track => track.stop());
+        stream = null;
+    }
+
+    if (ws) {
+        ws.close();
+        ws = null;
+    }
+
+    console.log("🛑 Stopped");
+}
+</script>
+
+</body>
+</html>
+ -->
+
+<!DOCTYPE html>
+<html>
+<head>
+<title>Voice AI Assistant</title>
+
+<style>
+body {
+    font-family: Arial;
+    background: #0f172a;
+    color: white;
+    margin: 0;
+}
+
+.container {
+    max-width: 600px;
+    margin: auto;
+    padding: 20px;
+}
+
+.chat {
+    height: 400px;
+    overflow-y: auto;
+    background: #111827;
+    padding: 15px;
+    border-radius: 10px;
+}
+
+.msg {
+    margin: 10px 0;
+    padding: 10px;
+    border-radius: 10px;
+    max-width: 80%;
+}
+
+.user {
+    background: #2563eb;
+    margin-left: auto;
+}
+
+.ai {
+    background: #374151;
+}
+
+.controls {
+    display: flex;
+    justify-content: center;
+    margin-top: 20px;
+}
+
+button {
+    padding: 15px 20px;
+    border-radius: 50%;
+    border: none;
+    font-size: 20px;
+    cursor: pointer;
+}
+
+.start {
+    background: #22c55e;
+}
+
+.stop {
+    background: #ef4444;
+    margin-left: 10px;
+}
+
+.status {
+    text-align: center;
+    margin-top: 10px;
+    color: #9ca3af;
+}
+
+.mic-active {
+    animation: pulse 1s infinite;
+}
+
+@keyframes pulse {
+    0% { transform: scale(1); }
+    50% { transform: scale(1.2); }
+    100% { transform: scale(1); }
+}
+</style>
+</head>
+
+<body>
+
+<div class="container">
+    <h2>🎙️ Voice AI Assistant</h2>
+
+    <div id="chat" class="chat"></div>
+
+    <div class="controls">
+        <button id="startBtn" class="start">🎤</button>
+        <button id="stopBtn" class="stop">🛑</button>
+    </div>
+
+    <div id="status" class="status">Disconnected</div>
+</div>
+
+<script>
+let ws, processor, audioContext, stream;
+let currentAudio = null;
+let isAISpeaking = false;
+
+const TOKEN = "eyJhbGciOiJFZERTQSIsImtpZCI6IjRFbTdEcjI3bUtsdjZJc0JJUldFSHl0dmpiRnROWWxHIn0.eyJpYXQiOjE3NzcxNjkwMzQsIm5hbWUiOiJEZW1vIFVzZXIiLCJlbWFpbCI6ImRlbW91c2VyLmduckBnbWFpbC5jb20iLCJlbWFpbFZlcmlmaWVkIjpmYWxzZSwiaW1hZ2UiOm51bGwsImNyZWF0ZWRBdCI6IjIwMjYtMDQtMTlUMDc6NTc6MTYuNjQ0WiIsInVwZGF0ZWRBdCI6IjIwMjYtMDQtMTlUMDc6NTc6MTYuNjQ0WiIsInVzZXJuYW1lIjoiZGVtb3VzZXI0ODg2IiwiZGlzcGxheVVzZXJuYW1lIjpudWxsLCJ0d29GYWN0b3JFbmFibGVkIjpmYWxzZSwicm9sZSI6Imd1ZXN0IiwiYmFubmVkIjpmYWxzZSwiYmFuUmVhc29uIjpudWxsLCJiYW5FeHBpcmVzIjpudWxsLCJpZCI6InVEdEoyMk9RcDFPeHBHTERoaTF2bEJ3YTFoc0FndUxZIiwiYWN0aXZlT3JnYW5pemF0aW9uSWQiOiI1NGMyMTRkMC02YTdiLTRkZDEtODJiNi05YjcwMzY4ODI3ZjgiLCJhY3RpdmVUZWFtSWQiOm51bGwsImFwcHMiOlt7ImlkIjoiY21vNWgxamRwMDAwMDQyb2FpbHNxMzJtciIsIm5hbWUiOiJUZWxlbWVkaWNpbmUiLCJzbHVnIjoidGVsZW1lZGljaW5lIiwibWVudXMiOlt7ImlkIjoiY21vNWgxamgzMDAwMTQyb2FoYTgxa29hbSIsImxhYmVsIjoiUEFUSUVOVCIsInNsdWciOiJwYXRpZW50IiwiaWNvbiI6bnVsbCwiaHJlZiI6bnVsbCwidHlwZSI6IkdST1VQIiwicGVybWlzc2lvbktleXMiOltdLCJjaGlsZHJlbiI6W3siaWQiOiJjbW81aDFqaTIwMDAyNDJvYXdqMzNtZThvIiwibGFiZWwiOiJEYXNoYm9hcmQiLCJzbHVnIjoiZGFzaGJvYXJkIiwiaWNvbiI6ImxheW91dC1kYXNoYm9hcmQiLCJocmVmIjoiL2JlenMvdGVsZW1lZGljaW5lL3BhdGllbnQiLCJ0eXBlIjoiSVRFTSIsInBlcm1pc3Npb25LZXlzIjpbImRhc2hib2FyZDpyZWFkIl0sImNoaWxkcmVuIjpbXX0seyJpZCI6ImNtbzVoMWppbDAwMDM0Mm9hazQ4Nm80NHciLCJsYWJlbCI6IlByb2ZpbGUiLCJzbHVnIjoicHJvZmlsZSIsImljb24iOiJ1c2VyLWNvZyIsImhyZWYiOiIvYmV6cy90ZWxlbWVkaWNpbmUvcGF0aWVudC9wcm9maWxlIiwidHlwZSI6IklURU0iLCJwZXJtaXNzaW9uS2V5cyI6WyJwcm9maWxlOnJlYWQiXSwiY2hpbGRyZW4iOltdfSx7ImlkIjoiY21vNWgxamowMDAwNDQyb2FrYWQ0MHNuYyIsImxhYmVsIjoiQXBwb2ludG1lbnRzIiwic2x1ZyI6InBhdGllbnQtYXBwb2ludG1lbnQiLCJpY29uIjoiY2FsZW5kYXItY2xvY2siLCJocmVmIjoiL2JlenMvdGVsZW1lZGljaW5lL3BhdGllbnQvYXBwb2ludG1lbnRzIiwidHlwZSI6IklURU0iLCJwZXJtaXNzaW9uS2V5cyI6WyJwYXRpZW50LWFwcG9pbnRtZW50OnJlYWQiXSwiY2hpbGRyZW4iOltdfSx7ImlkIjoiY21vNWgxamplMDAwNTQyb2E5bG9uZW1nMiIsImxhYmVsIjoiQm9vayBBcHBvaW50bWVudCIsInNsdWciOiJib29rLWFwcG9pbnRtZW50IiwiaWNvbiI6ImNhbGVuZGFyLXBsdXMiLCJocmVmIjoiL2JlenMvdGVsZW1lZGljaW5lL3BhdGllbnQvYXBwb2ludG1lbnRzL2Jvb2siLCJ0eXBlIjoiSVRFTSIsInBlcm1pc3Npb25LZXlzIjpbImJvb2stYXBwb2ludG1lbnQ6cmVhZCJdLCJjaGlsZHJlbiI6W119LHsiaWQiOiJjbW81aDFqanEwMDA2NDJvYWlveDJ0MGR1IiwibGFiZWwiOiJBcHBvaW50bWVudCBJbnRha2UiLCJzbHVnIjoiYXBwb2ludG1lbnQtaW50YWtlIiwiaWNvbiI6ImNhbGVuZGFyLXBsdXMiLCJocmVmIjoiL2JlenMvdGVsZW1lZGljaW5lL3BhdGllbnQvYXBwb2ludG1lbnRzL2ludGFrZSIsInR5cGUiOiJJVEVNIiwicGVybWlzc2lvbktleXMiOlsiYXBwb2ludG1lbnQtaW50YWtlOnJlYWQiXSwiY2hpbGRyZW4iOltdfSx7ImlkIjoiY21vNWgxams2MDAwNzQyb2ExNWdkeDQycyIsImxhYmVsIjoiQUkgUHJlLUNvbnN1bHRhdGlvbiIsInNsdWciOiJhaS1wcmUtY29uc3VsdGF0aW9uIiwiaWNvbiI6ImNsaXBib2FyZC1saXN0IiwiaHJlZiI6Ii9iZXpzL3RlbGVtZWRpY2luZS9wYXRpZW50L2ludGFrZSIsInR5cGUiOiJJVEVNIiwicGVybWlzc2lvbktleXMiOlsiYWktcHJlLWNvbnN1bHRhdGlvbjpyZWFkIl0sImNoaWxkcmVuIjpbXX0seyJpZCI6ImNtbzVoMWprcTAwMDg0Mm9hYnFlODZ3aWYiLCJsYWJlbCI6IkFJIENvbnN1bHRhdGlvbiIsInNsdWciOiJhaS1jb25zdWx0YXRpb24iLCJpY29uIjoic3RldGhvc2NvcGUiLCJocmVmIjoiL2JlenMvdGVsZW1lZGljaW5lL3BhdGllbnQvY29uc3VsdGF0aW9uIiwidHlwZSI6IklURU0iLCJwZXJtaXNzaW9uS2V5cyI6WyJhaS1jb25zdWx0YXRpb246cmVhZCJdLCJjaGlsZHJlbiI6W119XX1dfV0sInBlcm1pc3Npb25zIjpbImRhc2hib2FyZDpyZWFkIiwicHJvZmlsZTpyZWFkIiwicGF0aWVudC1hcHBvaW50bWVudDpyZWFkIiwiYm9vay1hcHBvaW50bWVudDpyZWFkIiwiYXBwb2ludG1lbnQtaW50YWtlOnJlYWQiLCJhaS1wcmUtY29uc3VsdGF0aW9uOnJlYWQiLCJhaS1jb25zdWx0YXRpb246cmVhZCIsInBhdGllbnQ6Y3JlYXRlIiwicGF0aWVudDpyZWFkIiwicGF0aWVudDp1cGRhdGUiLCJwYXRpZW50OmRlbGV0ZSIsImFwcG9pbnRtZW50OmNyZWF0ZSIsImFwcG9pbnRtZW50OnJlYWQiLCJhcHBvaW50bWVudDp1cGRhdGUiLCJhcHBvaW50bWVudDpkZWxldGUiLCJlbmNvdW50ZXI6Y3JlYXRlIiwiZW5jb3VudGVyOnJlYWQiLCJlbmNvdW50ZXI6dXBkYXRlIiwiZW5jb3VudGVyOmRlbGV0ZSIsInF1ZXN0aW9ubmFpcmVfcmVzcG9uc2U6Y3JlYXRlIiwicXVlc3Rpb25uYWlyZV9yZXNwb25zZTpyZWFkIiwicXVlc3Rpb25uYWlyZV9yZXNwb25zZTp1cGRhdGUiLCJxdWVzdGlvbm5haXJlX3Jlc3BvbnNlOmRlbGV0ZSIsImNvbnN1bHRhZ2VudDpjaGF0IiwiYWdlbnQ6Y2hhdCIsInRleHR0b3NxbGFnZW50OmNoYXQiLCJwaGlhYWdlbnQ6YW5hbHl6ZSJdLCJvcmdhbml6YXRpb25zIjpbeyJpZCI6IjU0YzIxNGQwLTZhN2ItNGRkMS04MmI2LTliNzAzNjg4MjdmOCIsIm5hbWUiOiJkcmdvZGx5Iiwic2x1ZyI6ImRyZ29kbHkiLCJsb2dvIjpudWxsfV0sImFjdGl2ZU9yZ2FuaXphdGlvblJvbGVzIjpbInBhdGllbnQiXSwiYWN0aXZlUm9sZUlkIjoiNTU0MmU0ZmItYmYyZC00Y2U0LTkyZmYtYmNiY2I5OGNmZTc1IiwiYWN0aXZlUm9sZSI6InBhdGllbnQiLCJhY3RpdmVSb2xlUmVkaXJlY3RVcmwiOiIvYmV6cy90ZWxlbWVkaWNpbmUvcGF0aWVudCIsInN1YiI6InVEdEoyMk9RcDFPeHBHTERoaTF2bEJ3YTFoc0FndUxZIiwiZXhwIjoxNzc3MTY5OTM0LCJpc3MiOiJodHRwczovL2lhbS5kcmdvZGx5LmNvbSIsImF1ZCI6Imh0dHBzOi8vaWFtLmRyZ29kbHkuY29tIn0.WmVkJ_Nc5gzVKApgeNYatX5ugBzFa28A73n4pWAmja_OnydVu2SD_tI3aWWqPMHTZNpjyfOmOgpHF0yOlZ0aCw"
+const statusText = document.getElementById("status");
+const startBtn = document.getElementById("startBtn");
+
+function addMessage(text, type) {
+    const div = document.createElement("div");
+    div.className = "msg " + type;
+    div.innerText = text;
+    chat.appendChild(div);
+    chat.scrollTop = chat.scrollHeight;
+}
+
+async function start() {
+
+    ws = new WebSocket(`ws://localhost:8000/audio?token=${TOKEN}`);
+    ws.binaryType = "arraybuffer";
+
+    ws.onopen = () => {
+        statusText.innerText = "🟢 Connected";
+        startBtn.classList.add("mic-active");
+    };
+
+    ws.onmessage = async (event) => {
+
+        try {
+            const data = JSON.parse(event.data);
+
+            // ✅ SHOW USER MESSAGE
+            if (data.type === "user") {
+                addMessage(data.text, "user");
+            }
+
+            // ✅ SHOW AI MESSAGE
+            if (data.type === "final") {
+                addMessage(data.text, "ai");
+            }
+
+            // ❌ error (optional)
+            if (data.type === "error") {
+                console.error(data.message);
+            }
+
+        } catch {
+            // AUDIO RESPONSE
+            const blob = new Blob([event.data], { type: "audio/wav" });
+            const url = URL.createObjectURL(blob);
+
+            // 🛑 STOP previous audio
+            if (currentAudio) {
+                currentAudio.pause();
+                currentAudio.currentTime = 0;
+            }
+
+            currentAudio = new Audio(url);
+            
+            isAISpeaking = true;
+            statusText.innerText = "🤖 Speaking...";
+
+            currentAudio.play();
+
+            let fallback = setTimeout(() => {
+                isAISpeaking = false;
+                ws.send("audio_done");
+            }, 6000); // fallback safety
+
+            // ✅ ADD THIS
+            currentAudio.onended = () => {
+                clearTimeout(fallback);
+                ws.send("audio_done");
+                isAISpeaking = false; 
+                statusText.innerText = "🎤 Listening...";
+            };
+        }
+    };
+
+    ws.onclose = () => {
+        statusText.innerText = "🔴 Disconnected";
+        startBtn.classList.remove("mic-active");
+    };
+
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+    audioContext = new AudioContext({ sampleRate: 16000 });
+    const source = audioContext.createMediaStreamSource(stream);
+
+    processor = audioContext.createScriptProcessor(512, 1, 1);
+
+    source.connect(processor);
+    processor.connect(audioContext.destination);
+
+    processor.onaudioprocess = (e) => {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+
+        // STOP mic while AI speaking
+        if (isAISpeaking) return;
+        
+        const input = e.inputBuffer.getChannelData(0);
+        const buffer = new Int16Array(input.length);
+
+        for (let i = 0; i < input.length; i++) {
+            buffer[i] = Math.max(-1, Math.min(1, input[i])) * 32767;
+        }
+
+        ws.send(buffer.buffer);
+    };
+}
+
+function stop() {
+    if (processor) processor.disconnect();
+    if (audioContext) audioContext.close();
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    if (ws) ws.close();
+
+    statusText.innerText = "Stopped";
+    startBtn.classList.remove("mic-active");
+}
+
+// buttons
+document.getElementById("startBtn").onclick = start;
+document.getElementById("stopBtn").onclick = stop;
 </script>
 
 </body>

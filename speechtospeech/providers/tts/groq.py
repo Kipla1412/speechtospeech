@@ -37,7 +37,9 @@ class GroqTTSProvider:
 
         audio_bytes = response.content
 
-        buffer = io.BytesIO(audio_bytes)
-        audio, sr = sf.read(buffer)
+        return audio_bytes
 
-        return audio, sr
+        # buffer = io.BytesIO(audio_bytes)
+        # audio, sr = sf.read(buffer)
+
+        # return audio, sr

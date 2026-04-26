@@ -49,34 +49,51 @@ async def lifespan(app: FastAPI):
         # app.state.pending_approvals = agent.session.pending_approvals
         logger.info("Agent initialized and Tools linked successfully")
         # logger.info(f"Approval policy: {config.approval}")
+        
         # BACKGROUND CLEANUP TASK
-        async def cleanup_sessions():
-            while True:
-                await asyncio.sleep(60)  # run every 1 minute
+        async def cleanup_sessions(app: FastAPI):
+            try:
+                while True:
+                    await asyncio.sleep(60)
 
-                now = time.time()
-                sessions = app.state.sessions
+                    now = time.time()
+                    sessions = getattr(app.state, "sessions", {})
 
-                to_delete = []
-
-                for uid, sess in sessions.items():
-                    if not hasattr(sess, "last_activity"):
+                    if not sessions:
                         continue
 
-                    if now - sess.last_activity > 300:  # 5 min idle
-                        print(f"🧹 Cleaning session: {uid}")
-                        
-                        if sess.client:
-                            await sess.client.close()
+                    print(f"Running cleanup | Active sessions: {len(sessions)}")
+                    
+                    # sessions = getattr(app.state, "sessions", {})
+                    to_delete = []
 
-                        to_delete.append(uid)
+                    for uid, sess in list(sessions.items()):  # safer copy
 
-                for uid in to_delete:
-                    del sessions[uid]
+                        last = getattr(sess, "last_activity", None)
+                        if last is None:
+                            continue
 
-        # start background task
-        asyncio.create_task(cleanup_sessions())
+                        if now - last > 300:  # 5 min idle
+                            print(f"Cleaning session: {uid}")
+
+                            try:
+                                if hasattr(sess, "client") and sess.client:
+                                    await sess.client.close()
+                            except Exception as e:
+                                print(f"Cleanup error for {uid}: {e}")
+
+                            to_delete.append(uid)
+
+                    # delete AFTER loop
+                    for uid in to_delete:
+                        sessions.pop(uid, None)
+
+            except asyncio.CancelledError:
+                print("🛑 Cleanup task stopped")
         
+        if not hasattr(app.state, "cleanup_task"):
+            app.state.cleanup_task = asyncio.create_task(cleanup_sessions(app))
+          
     except Exception as e:
         logger.error(f"Critical Failure during Agent Startup: {e}")
         raise e
@@ -84,11 +101,28 @@ async def lifespan(app: FastAPI):
     yield
 
     logger.info("Shutting down agent runtime")
+    
+    sessions = getattr(app.state, "sessions", {})
+
+    # close ALL user sessions
+    for uid, sess in sessions.items():
+        try:
+            if hasattr(sess, "client") and sess.client:
+                await sess.client.close()
+        except Exception as e:
+            print(f"Shutdown cleanup error for {uid}: {e}")
 
     # Optional cleanup
     if agent.session and agent.session.client:
         await agent.session.client.close()
 
+    task = getattr(app.state, "cleanup_task", None)
+    if task:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
 # Create FastAPI application
 def create_app():

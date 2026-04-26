@@ -1,4 +1,4 @@
-import requests
+import httpx
 import io
 import soundfile as sf
 
@@ -18,7 +18,7 @@ class OpenAITTSProvider:
             "Content-Type": "application/json"
         }
 
-    def synthesize(self, text):
+    async def synthesize(self, text):
 
         payload = {
             "model": self.model,
@@ -27,11 +27,12 @@ class OpenAITTSProvider:
             "response_format": "wav"
         }
 
-        response = requests.post(
-            self.url,
-            headers=self.headers,
-            json=payload
-        )
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                self.url,
+                headers=self.headers,
+                json=payload
+            )
 
         if response.status_code != 200:
             raise RuntimeError(response.text)

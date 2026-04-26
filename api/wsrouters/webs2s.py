@@ -7,7 +7,7 @@ from agent.session import Session
 from agent.agent import Agent
 from api.auth import decode_token
 import time
-
+import asyncio
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -50,26 +50,57 @@ async def audio_stream(ws: WebSocket):
     if user_id not in sessions:
         sessions[user_id] = Session(ws.app.state.config)
         await sessions[user_id].initialize()
-
+        sessions[user_id].last_activity = time.time()
+        sessions[user_id].agent_speaking = False
     session = sessions[user_id]
 
     try:
         while True:
-            audio_chunk = await ws.receive_bytes()
-            session.last_activity = time.time()  # ADD THIS
+            message = await ws.receive()
+            if "bytes" in message:
+                audio_chunk = message["bytes"]
+                session.last_activity = time.time()  # ADD THIS
 
-            # IMPORTANT: pass session
-            result = await agent.run_audio(
-                audio_chunk,
-                rate=16000,
-                session=session
-            )
+                # IMPORTANT: pass session
+                result = await agent.run_audio(
+                    audio_chunk,
+                    rate=16000,
+                    session=session
+                )
 
-            if result:
-                await ws.send_json({
-                    "type": "final",
-                    "text": result
-                })
+                if result:
+                    # send USER speech first
+                    if result.get("user_text"):
+                        await ws.send_json({
+                            "type": "user",
+                            "text": result["user_text"]
+                        })
+
+                    # then send AI response
+                    await ws.send_json({
+                        "type": "final",
+                        "text": result["text"]
+                    })
+
+                    session.last_activity = time.time()
+
+                    # send audio
+                    if result.get("audio"):
+                        session.agent_speaking = True
+                        await ws.send_bytes(result["audio"])
+
+                    async def reset_speaking():
+                        await asyncio.sleep(5)
+                        session.agent_speaking = False
+
+                    asyncio.create_task(reset_speaking())
+           
+            elif "text" in message:
+                data = message["text"]
+
+                if data == "audio_done":
+                    print("Audio finished → mic unlocked")
+                    session.agent_speaking = False
 
     except WebSocketDisconnect:
         print(f"{user_id} disconnected")

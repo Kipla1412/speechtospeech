@@ -26,7 +26,8 @@ class Agent:
         self.session: Session | None = Session(self.config)
         self.stt_lock = asyncio.Lock()
         self.stt_service = SpeechToTextAgent(self.config.stt_engine)
-        
+        self.tts_engine = self.config.tts_engine
+
         if confirmation_callback is not None:
             self.session.approval_manager.confirmation_callback = confirmation_callback
 
@@ -262,7 +263,7 @@ class Agent:
         if not hasattr(self, "vad"):
             self.vad = VoiceActivityDetector()
 
-        # Add audio chunk
+        # INIT session vars
         if not hasattr(active_session, "audio_buffer"):
             active_session.audio_buffer = []
 
@@ -272,63 +273,293 @@ class Agent:
         if not hasattr(active_session, "is_processing"):
             active_session.is_processing = False
 
+        if not hasattr(active_session, "agent_speaking"):
+            active_session.agent_speaking = False
+
+        if not hasattr(active_session, "last_process_time"):
+            active_session.last_process_time = 0
+
+        if not hasattr(active_session, "last_text"):
+            active_session.last_text = ""
+
+        # BLOCK MIC WHILE AI SPEAKING
+        if active_session.agent_speaking:
+            return None
+
+        # ADD AUDIO
         active_session.audio_buffer.append(audio)
 
+        # PREVENT DUPLICATE PROCESSING
         if active_session.is_processing:
             return None
 
-        # Prevent duplicate processing
-        # if getattr(active_session, 'is_processing', False):
-        #     return
+        # COOLDOWN (VERY IMPORTANT)
+        if time.time() - active_session.last_process_time < 1.8:
+            return None
 
-        # Speech detection
+        # VAD
         if self.vad.is_speech(audio):
             active_session.last_speech_time = time.time()
 
-        #  tuned values (better latency)
-        min_chunks = 4          # before 5
-        silence_time = 0.6      # before 0.8
+        # SETTINGS
+        min_chunks = 10
+        silence_time = 1.2
+        sample_rate = 16000
+        max_audio_seconds = 3.5
 
-        # If silence → process
-        if len(active_session.audio_buffer) > min_chunks and (time.time() - active_session.last_speech_time > silence_time):
+        buffer_audio = b''.join(active_session.audio_buffer)
+        duration = len(buffer_audio) / (sample_rate * 2)
+        time_since_last_speech = time.time() - active_session.last_speech_time
+
+        # TRIGGER CONDITION
+        if (
+            len(active_session.audio_buffer) > min_chunks and
+            (time_since_last_speech > silence_time or duration >= max_audio_seconds)
+        ):
 
             active_session.is_processing = True
+            active_session.last_process_time = time.time()
 
-            total_audio = b''.join(active_session.audio_buffer)
-            # active_session.reset_audio_buffer()
-            active_session.audio_buffer = []   # safer, explicit
+            total_audio = buffer_audio
+            active_session.audio_buffer = []
 
-            # Minimum audio check
-            # min_bytes = int(16000 * 0.3 * 2)
-            # minimum audio length
             if len(total_audio) < int(16000 * 0.4 * 2):
                 active_session.is_processing = False
-                return
+                return None
 
             try:
-                # ONLY STT
+                # ======================
+                # 1. STT
+                # ======================
+                stt_start = time.time()
                 user_text = await self.stt_service.run(total_audio)
 
-                if not user_text or len(user_text.strip()) == 0:
-                    active_session.is_processing = False
-                    return
+                if not user_text or not user_text.strip():
+                    # active_session.is_processing = False
+                    return None
 
-                timestamp = time.strftime("%H:%M:%S", time.localtime())
-                print(f"[{timestamp}] Transcription: {user_text}")
+                user_text = user_text.strip()
+
+                # REMOVE DUPLICATES
+                if user_text == active_session.last_text:
+                    # active_session.is_processing = False
+                    return None
+
+                active_session.last_text = user_text
+
+                print(f"[{time.strftime('%H:%M:%S')}] {user_text}")
+                print(f"STT: {time.time() - stt_start:.2f}s")
+
+                # ======================
+                # 2. LLM
+                # ======================
+                async def get_response():
+                    async for event in self.run(user_text):
+                        if event.type == AgentEventType.TEXT_COMPLETE:
+                            return event.data.get("content", "")
+                    return ""
+
+                try:
+                    ai_response = await asyncio.wait_for(get_response(), timeout=10)
+                except asyncio.TimeoutError:
+                    print("LLM timeout")
+                    ai_response = "Sorry, I didn't catch that properly."
+
+                if not ai_response:
+                    # active_session.is_processing = False
+                    return None
+
+                print(f"AI: {ai_response}")
+
+                # ======================
+                # 3. TTS
+                # ======================
+                active_session.agent_speaking = True   # IMPORTANT
+
+                try:
+                    audio_out, sr = await asyncio.wait_for(
+                        self.tts_engine.synthesize(ai_response),
+                        timeout=10
+                    )
+
+                    audio_bytes = self.tts_engine.processor.array_to_wav_bytes(audio_out, sr)
+
+                except Exception as e:
+                    print(f"TTS error: {e}")
+                    # active_session.is_processing = False
+                    return {"text": ai_response, "audio": None}
+
+                finally:
+                    active_session.agent_speaking = False  # IMPORTANT
+
+                return {
+                    "user_text": user_text,
+                    "text": ai_response,
+                    "audio": audio_bytes
+                }
 
             except Exception as e:
-                print(f"STT Error: {e}")
+                print(f"Pipeline Error: {e}")
+                # active_session.is_processing = False
+                return None
+
+            finally:
                 active_session.is_processing = False
-                return
 
-            # Reset flag
-            active_session.is_processing = False
+        return None
 
-            return user_text
+    # async def run_audio(self, audio, rate, session: Session | None = None):
 
-        else:
-            return None
+    #     active_session = session or self.session
 
+    #     if not hasattr(self, "vad"):
+    #         self.vad = VoiceActivityDetector()
+
+    #     # Add audio chunk
+    #     if not hasattr(active_session, "audio_buffer"):
+    #         active_session.audio_buffer = []
+
+    #     if not hasattr(active_session, "last_speech_time"):
+    #         active_session.last_speech_time = time.time()
+
+    #     if not hasattr(active_session, "is_processing"):
+    #         active_session.is_processing = False
+
+    #     if not hasattr(active_session, "last_text"):
+    #         active_session.last_text = ""
+            
+    #     active_session.audio_buffer.append(audio)
+
+    #     if active_session.is_processing:
+    #         return None
+
+    #     # Prevent duplicate processing
+    #     # if getattr(active_session, 'is_processing', False):
+    #     #     return
+
+    #     # Speech detection
+    #     if self.vad.is_speech(audio):
+    #         active_session.last_speech_time = time.time()
+
+    #     #  tuned values (better latency)
+    #     min_chunks = 7         # before 5
+    #     silence_time = 0.8      # before 0.8
+
+    #     sample_rate = 16000
+    #     max_audio_seconds = 1.5
+
+    #     buffer_audio = b''.join(active_session.audio_buffer)
+    #     duration = len(buffer_audio) / (sample_rate * 2)
+    #     # If silence → process
+    #     # if (
+    #     #     len(active_session.audio_buffer) > min_chunks and
+    #     #     (
+    #     #         time.time() - active_session.last_speech_time > silence_time
+    #     #         or duration >= max_audio_seconds   # 🔥 THIS IS THE KEY
+    #     #     )
+    #     # ):
+    #     time_since_last_speech = time.time() - active_session.last_speech_time
+
+    #     if (
+    #         len(active_session.audio_buffer) > min_chunks and
+    #         (
+    #             time_since_last_speech > silence_time
+    #             or duration >= max_audio_seconds
+    #         )
+    #     ):
+
+            
+    #         active_session.is_processing = True
+
+    #         total_audio = buffer_audio
+    #         # active_session.reset_audio_buffer()
+    #         active_session.audio_buffer = []   # safer, explicit
+
+    #         # Minimum audio check
+    #         # min_bytes = int(16000 * 0.3 * 2)
+    #         # minimum audio length
+    #         if len(total_audio) < int(16000 * 0.4 * 2):
+    #             active_session.is_processing = False
+    #             return
+
+    #         result = None
+
+    #         try:
+    #             stt_start = time.time()
+    #             user_text = await self.stt_service.run(total_audio)
+
+    #             if not user_text or not user_text.strip():
+    #                 return None
+
+    #             if user_text == active_session.last_text:
+    #                 return None
+
+    #             active_session.last_text = user_text
+    #             print(f"[{time.strftime('%H:%M:%S')}] {user_text}")
+    #             print(f"STT: {time.time() - stt_start:.2f}s")
+                
+    #             # ======================
+    #             # 2. LLM (Agent)
+    #             # ======================
+    #             llm_start = time.time()
+
+             
+    #             async def get_response():
+    #                 async for event in self.run(user_text):
+    #                     if event.type == AgentEventType.TEXT_COMPLETE:
+    #                         return event.data.get("content", "")
+    #                 return ""
+
+    #             try:
+    #                 ai_response = await asyncio.wait_for(get_response(), timeout=8)
+    #             except asyncio.TimeoutError:
+    #                 print("LLM timeout")
+    #                 ai_response = "Sorry, I didn't catch that properly."
+
+
+    #             if not ai_response:
+    #                 return None
+
+    #             print(f"{ai_response}")
+    #             print(f"LLM: {time.time() - llm_start:.2f}s")
+
+    #             # ======================
+    #             # 3. TTS (SAFE)
+    #             # ======================
+    #             tts_start = time.time()
+
+    #             try:
+    #                 audio_out, sr = await asyncio.wait_for(
+    #                     self.tts_engine.synthesize(ai_response),
+    #                     timeout=8
+    #                 )
+    #                 audio_bytes = self.tts_engine.processor.array_to_wav_bytes(audio_out, sr)
+
+    #             except asyncio.TimeoutError:
+    #                 print("TTS timeout")
+    #                 return {"text": ai_response, "audio": None}
+
+    #             except Exception as e:
+    #                 print(f"TTS error: {e}")
+    #                 return {"text": ai_response, "audio": None}
+
+    #             print(f"TTS: {time.time() - tts_start:.2f}s")
+
+    #             result = {
+    #                 "text": ai_response,
+    #                 "audio": audio_bytes
+    #             }
+
+    #         except Exception as e:
+    #             print(f"Pipeline Error: {e}")
+
+    #         finally:
+    #             # ALWAYS RESET (VERY IMPORTANT)
+    #             active_session.is_processing = False
+
+    #         return result
+        
+    #     return None
 
         
     async def __aenter__(self) -> Agent:
